@@ -1,5 +1,4 @@
-import { ipcMain, dialog } from 'electron';
-import { writeFileSync, readFileSync } from 'fs';
+import { ipcMain, dialog, shell } from 'electron';
 import {
   createBuyer,
   updateBuyer,
@@ -19,19 +18,25 @@ import {
   getConsolidatedReport,
   fetchOrdersByDateRange,
   getLastBackupDate,
-  updateLastBackupDate,
-  exportAllOrders,
-  restoreOrders,
-  getDatabase
+  fetchWeekOrders,
+  getArchiveConsolidatedReport,
+  getArchiveDirForUser,
+  syncWeeklyArchives,
+  getStorageInfoPayload,
+  updateArchiveOrderForWeek,
+  updateArchiveOrderPaymentForWeek,
+  deleteArchiveOrderForWeek,
+  deleteWeeklyDataForWeek,
+  deleteAllApplicationData
 } from './database.js';
+import { resolveOrderDateTime } from './storage/week-utils.js';
+import { logInfo } from './storage/logger.js';
 import XLSX from 'xlsx';
 
 export function setupIPC() {
-  // Buyers
   ipcMain.handle('createBuyer', async (event, { name, sites, contact }) => {
     try {
-      const buyer = createBuyer(name, sites, contact);
-      return { success: true, data: buyer };
+      return { success: true, data: createBuyer(name, sites, contact) };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -39,8 +44,7 @@ export function setupIPC() {
 
   ipcMain.handle('fetchBuyers', async () => {
     try {
-      const buyers = fetchBuyers();
-      return { success: true, data: buyers };
+      return { success: true, data: fetchBuyers() };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -48,8 +52,7 @@ export function setupIPC() {
 
   ipcMain.handle('updateBuyer', async (event, { id, name, sites, contact }) => {
     try {
-      const buyer = updateBuyer(id, name, sites, contact);
-      return { success: true, data: buyer };
+      return { success: true, data: updateBuyer(id, name, sites, contact) };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -64,11 +67,9 @@ export function setupIPC() {
     }
   });
 
-  // Sellers
   ipcMain.handle('createSeller', async (event, { name, vehicles, contact }) => {
     try {
-      const seller = createSeller(name, vehicles, contact);
-      return { success: true, data: seller };
+      return { success: true, data: createSeller(name, vehicles, contact) };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -76,8 +77,7 @@ export function setupIPC() {
 
   ipcMain.handle('fetchSellers', async () => {
     try {
-      const sellers = fetchSellers();
-      return { success: true, data: sellers };
+      return { success: true, data: fetchSellers() };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -85,8 +85,7 @@ export function setupIPC() {
 
   ipcMain.handle('updateSeller', async (event, { id, name, vehicles, contact }) => {
     try {
-      const seller = updateSeller(id, name, vehicles, contact);
-      return { success: true, data: seller };
+      return { success: true, data: updateSeller(id, name, vehicles, contact) };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -101,11 +100,14 @@ export function setupIPC() {
     }
   });
 
-  // Orders
   ipcMain.handle('createOrder', async (event, orderData) => {
     try {
-      const order = createOrder(orderData);
-      return { success: true, data: order };
+      const date_time = resolveOrderDateTime(orderData);
+      logInfo('createOrder', {
+        order_date: orderData?.order_date,
+        date_time
+      });
+      return { success: true, data: createOrder({ ...orderData, date_time }) };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -113,8 +115,7 @@ export function setupIPC() {
 
   ipcMain.handle('fetchOrders', async () => {
     try {
-      const orders = fetchOrders();
-      return { success: true, data: orders };
+      return { success: true, data: fetchOrders() };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -131,8 +132,7 @@ export function setupIPC() {
 
   ipcMain.handle('fetchOrdersByBuyer', async (event, { buyerId, startDate, endDate }) => {
     try {
-      const orders = fetchOrdersByBuyer(buyerId, startDate, endDate);
-      return { success: true, data: orders };
+      return { success: true, data: fetchOrdersByBuyer(buyerId, startDate, endDate) };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -140,8 +140,7 @@ export function setupIPC() {
 
   ipcMain.handle('fetchOrdersBySeller', async (event, { sellerId, startDate, endDate }) => {
     try {
-      const orders = fetchOrdersBySeller(sellerId, startDate, endDate);
-      return { success: true, data: orders };
+      return { success: true, data: fetchOrdersBySeller(sellerId, startDate, endDate) };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -149,8 +148,7 @@ export function setupIPC() {
 
   ipcMain.handle('calculateBuyerPendingAmount', async (event, { buyerId, startDate, endDate }) => {
     try {
-      const amount = calculateBuyerPendingAmount(buyerId, startDate, endDate);
-      return { success: true, data: amount };
+      return { success: true, data: calculateBuyerPendingAmount(buyerId, startDate, endDate) };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -158,8 +156,7 @@ export function setupIPC() {
 
   ipcMain.handle('calculateSellerPendingAmount', async (event, { sellerId, startDate, endDate }) => {
     try {
-      const amount = calculateSellerPendingAmount(sellerId, startDate, endDate);
-      return { success: true, data: amount };
+      return { success: true, data: calculateSellerPendingAmount(sellerId, startDate, endDate) };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -167,89 +164,107 @@ export function setupIPC() {
 
   ipcMain.handle('getConsolidatedReport', async (event, { startDate, endDate }) => {
     try {
-      const report = getConsolidatedReport(startDate, endDate);
-      return { success: true, data: report };
+      return { success: true, data: getConsolidatedReport(startDate, endDate) };
     } catch (error) {
       return { success: false, error: error.message };
     }
   });
 
-  // Backup functions
+  ipcMain.handle('getStorageInfo', async () => {
+    try {
+      return { success: true, data: getStorageInfoPayload() };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
   ipcMain.handle('getLastBackupDate', async () => {
     try {
-      const date = getLastBackupDate();
-      return { success: true, data: date };
+      return { success: true, data: getLastBackupDate() };
     } catch (error) {
       return { success: false, error: error.message };
     }
   });
 
-  ipcMain.handle('createBackup', async (event) => {
+  ipcMain.handle('syncWeeklyArchives', async () => {
     try {
-      const orders = exportAllOrders();
-      const backupDate = new Date().toISOString();
-      
-      const backupData = {
-        backup_date: backupDate,
-        last_backup_date: getLastBackupDate(),
-        orders_count: orders.length,
-        orders: orders
-      };
-
-      // Show save dialog
-      const result = await dialog.showSaveDialog({
-        title: 'Save Backup File',
-        defaultPath: `orders_backup_${backupDate.replace(/[:.]/g, '-').split('T')[0]}_${backupDate.split('T')[1].split('.')[0].replace(/:/g, '')}.json`,
-        filters: [
-          { name: 'JSON Files', extensions: ['json'] },
-          { name: 'All Files', extensions: ['*'] }
-        ]
-      });
-
-      if (result.canceled) {
-        return { success: false, error: 'Save cancelled' };
-      }
-
-      // Write backup file
-      writeFileSync(result.filePath, JSON.stringify(backupData, null, 2), 'utf8');
-      
-      // Update last backup date
-      updateLastBackupDate(backupDate);
-
-      return { success: true, data: { filePath: result.filePath, ordersCount: orders.length } };
+      return { success: true, data: syncWeeklyArchives() };
     } catch (error) {
       return { success: false, error: error.message };
     }
   });
 
-  ipcMain.handle('restoreBackup', async (event) => {
+  ipcMain.handle('openArchiveFolder', async () => {
     try {
-      // Show open dialog
-      const result = await dialog.showOpenDialog({
-        title: 'Select Backup File to Restore',
-        filters: [
-          { name: 'JSON Files', extensions: ['json'] },
-          { name: 'All Files', extensions: ['*'] }
-        ],
-        properties: ['openFile']
-      });
+      const folder = getArchiveDirForUser();
+      await shell.openPath(folder);
+      return { success: true, data: { folder } };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
 
-      if (result.canceled) {
-        return { success: false, error: 'Restore cancelled' };
-      }
+  ipcMain.handle('listArchives', async () => {
+    try {
+      return { success: true, data: getStorageInfoPayload().archives };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
 
-      // Read backup file
-      const fileContent = readFileSync(result.filePaths[0], 'utf8');
-      const backupData = JSON.parse(fileContent);
+  ipcMain.handle('fetchArchiveOrders', async (event, { weekKey }) => {
+    try {
+      return { success: true, data: fetchWeekOrders(weekKey) };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
 
-      if (!backupData.orders || !Array.isArray(backupData.orders)) {
-        return { success: false, error: 'Invalid backup file format' };
-      }
+  ipcMain.handle('updateArchiveOrder', async (event, { weekKey, orderId, orderData }) => {
+    try {
+      return { success: true, data: updateArchiveOrderForWeek(weekKey, orderId, orderData) };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
 
-      // Restore orders
-      const restoreResult = restoreOrders(backupData.orders);
+  ipcMain.handle('updateArchiveOrderPayment', async (event, { weekKey, orderId, paidByBuyer, paidToSeller }) => {
+    try {
+      updateArchiveOrderPaymentForWeek(weekKey, orderId, paidByBuyer, paidToSeller);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
 
-      return { success: true, data: restoreResult };
+  ipcMain.handle('deleteArchiveOrder', async (event, { weekKey, orderId }) => {
+    try {
+      deleteArchiveOrderForWeek(weekKey, orderId);
+      return { success: true };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle('deleteWeeklyData', async (event, { weekKey }) => {
+    try {
+      return { success: true, data: deleteWeeklyDataForWeek(weekKey) };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle('deleteAllData', async () => {
+    try {
+      return { success: true, data: deleteAllApplicationData() };
+    } catch (error) {
+      return { success: false, error: error.message };
+    }
+  });
+
+  ipcMain.handle('getArchiveConsolidatedReport', async (event, { weekKey, startDate, endDate }) => {
+    try {
+      return { success: true, data: getArchiveConsolidatedReport(weekKey, startDate, endDate) };
     } catch (error) {
       return { success: false, error: error.message };
     }
@@ -258,32 +273,28 @@ export function setupIPC() {
   ipcMain.handle('exportToExcel', async (event, { startDate, endDate }) => {
     try {
       const orders = fetchOrdersByDateRange(startDate, endDate);
-      
-      // Prepare data for Excel
-      const excelData = orders.map(order => ({
-        'Date': new Date(order.date_time).toLocaleString(),
-        'Product': order.product || '',
-        'Buyer': order.buyer_name || '',
-        'Site': order.buyer_site || '',
-        'Seller': order.seller_name || '',
+
+      const excelData = orders.map((order) => ({
+        Date: new Date(order.date_time).toLocaleString(),
+        Product: order.product || '',
+        Buyer: order.buyer_name || '',
+        Site: order.buyer_site || '',
+        Seller: order.seller_name || '',
         'Buying Price': order.buying_price,
         'Selling Price': order.selling_price,
-        'Quantity': order.quantity,
-        'Profit': order.profit,
-        'Status': order.delivery_status
+        Quantity: order.quantity,
+        Profit: order.profit,
+        Status: order.delivery_status
       }));
 
-      // Create workbook
       const wb = XLSX.utils.book_new();
       const ws = XLSX.utils.json_to_sheet(excelData);
       XLSX.utils.book_append_sheet(wb, ws, 'Orders');
 
-      // Generate filename
       const startDateStr = startDate.split('T')[0];
       const endDateStr = endDate.split('T')[0];
       const filename = `orders_export_${startDateStr}_to_${endDateStr}.xlsx`;
 
-      // Show save dialog
       const result = await dialog.showSaveDialog({
         title: 'Save Excel File',
         defaultPath: filename,
@@ -297,13 +308,10 @@ export function setupIPC() {
         return { success: false, error: 'Export cancelled' };
       }
 
-      // Write Excel file
       XLSX.writeFile(wb, result.filePath);
-
       return { success: true, data: { filePath: result.filePath, ordersCount: orders.length } };
     } catch (error) {
       return { success: false, error: error.message };
     }
   });
 }
-

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import OrdersTab from './components/OrdersTab';
 import BuyersTab from './components/BuyersTab';
 import SellersTab from './components/SellersTab';
@@ -7,12 +7,6 @@ import ReportsTab from './components/ReportsTab';
 
 function App() {
   const [activeTab, setActiveTab] = useState('orders');
-  const [key, setKey] = useState(0); // Force re-render on tab change
-
-  const handleTabChange = (tab) => {
-    setActiveTab(tab);
-    setKey(prev => prev + 1); // Force fresh render
-  };
 
   return (
     <div className="container">
@@ -22,47 +16,51 @@ function App() {
 
       <div className="tabs">
         <button
+          type="button"
           className={`tab-btn ${activeTab === 'orders' ? 'active' : ''}`}
-          onClick={() => handleTabChange('orders')}
+          onClick={() => setActiveTab('orders')}
         >
           Orders
         </button>
         <button
+          type="button"
           className={`tab-btn ${activeTab === 'buyers' ? 'active' : ''}`}
-          onClick={() => handleTabChange('buyers')}
+          onClick={() => setActiveTab('buyers')}
         >
           Buyers
         </button>
         <button
+          type="button"
           className={`tab-btn ${activeTab === 'sellers' ? 'active' : ''}`}
-          onClick={() => handleTabChange('sellers')}
+          onClick={() => setActiveTab('sellers')}
         >
           Sellers
         </button>
         <button
+          type="button"
           className={`tab-btn ${activeTab === 'backup' ? 'active' : ''}`}
-          onClick={() => handleTabChange('backup')}
+          onClick={() => setActiveTab('backup')}
         >
-          Backup
+          Storage
         </button>
         <button
+          type="button"
           className={`tab-btn ${activeTab === 'reports' ? 'active' : ''}`}
-          onClick={() => handleTabChange('reports')}
+          onClick={() => setActiveTab('reports')}
         >
           Reports
         </button>
       </div>
 
       <div className="tab-content-wrapper">
-        {activeTab === 'orders' && <OrdersTab key={`orders-${key}`} />}
-        {activeTab === 'buyers' && <BuyersTab key={`buyers-${key}`} />}
-        {activeTab === 'sellers' && <SellersTab key={`sellers-${key}`} />}
-        {activeTab === 'backup' && <BackupTab key={`backup-${key}`} />}
-        {activeTab === 'reports' && <ReportsTab key={`reports-${key}`} />}
+        {activeTab === 'orders' && <OrdersTab />}
+        {activeTab === 'buyers' && <BuyersTab />}
+        {activeTab === 'sellers' && <SellersTab />}
+        {activeTab === 'backup' && <BackupTab />}
+        {activeTab === 'reports' && <ReportsTab />}
       </div>
     </div>
   );
 }
 
 export default App;
-

@@ -70,6 +70,275 @@ header h1 {
   display: block;
 }
 
+/* Orders — create page */
+.order-create-page {
+  width: 100%;
+}
+
+.order-create-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  background: white;
+  padding: 20px 28px;
+  border-radius: 10px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  margin-bottom: 24px;
+}
+
+.order-create-heading h2 {
+  margin: 0 0 4px;
+  font-size: 22px;
+  color: #2c3e50;
+  border: none;
+  padding: 0;
+}
+
+.order-create-heading p {
+  margin: 0;
+  font-size: 14px;
+  color: #7f8c8d;
+}
+
+.save-toast {
+  margin-top: 8px !important;
+  color: #27ae60 !important;
+  font-weight: 600;
+}
+
+.btn-view-orders {
+  background: #27ae60;
+  color: white;
+  border: none;
+  padding: 14px 28px;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s, transform 0.15s, box-shadow 0.2s;
+  box-shadow: 0 2px 6px rgba(39, 174, 96, 0.35);
+  white-space: nowrap;
+}
+
+.btn-view-orders:hover {
+  background: #219a52;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(39, 174, 96, 0.4);
+}
+
+.order-create-form {
+  width: 100%;
+}
+
+.order-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+
+.order-form-card {
+  background: white;
+  padding: 24px 28px;
+  border-radius: 10px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  border: 1px solid #eef1f4;
+}
+
+.order-form-card h3 {
+  margin: 0 0 20px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #3498db;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border: none;
+  padding: 0;
+}
+
+.order-form-card-summary {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 24px;
+  align-items: end;
+}
+
+.order-form-card-summary h3 {
+  grid-column: 1 / -1;
+  margin-bottom: 0;
+}
+
+.profit-display {
+  background: linear-gradient(135deg, #f8fffe 0%, #eef9f4 100%);
+  border: 1px solid #c8e6d4;
+  border-radius: 8px;
+  padding: 16px 20px;
+}
+
+.profit-label {
+  display: block;
+  font-size: 12px;
+  color: #666;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 6px;
+}
+
+.profit-value {
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.profit-value.positive {
+  color: #27ae60;
+}
+
+.profit-value.negative {
+  color: #e74c3c;
+}
+
+.btn-save-order {
+  padding: 14px 32px;
+  font-size: 15px;
+  height: fit-content;
+}
+
+.form-row-2 {
+  grid-template-columns: 1fr 1fr;
+}
+
+.form-row-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.orders-form-only {
+  width: 100%;
+}
+
+.orders-list-view {
+  display: block;
+}
+
+.orders-list-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.orders-list-header h2 {
+  margin-top: 12px;
+  margin-bottom: 0;
+  border: none;
+  padding: 0;
+}
+
+.week-select-group {
+  min-width: 260px;
+  margin-bottom: 0;
+}
+
+.orders-summary-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.summary-card {
+  background: #f8f9fa;
+  border-radius: 6px;
+  padding: 12px;
+  border-left: 3px solid #3498db;
+}
+
+.summary-card span {
+  display: block;
+  font-size: 12px;
+  color: #666;
+  margin-bottom: 4px;
+}
+
+.summary-card strong {
+  font-size: 16px;
+  color: #2c3e50;
+}
+
+.summary-card.profit {
+  border-left-color: #27ae60;
+}
+
+.summary-card.warning {
+  border-left-color: #f39c12;
+}
+
+.edit-order-panel {
+  background: #f8f9fa;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  padding: 16px;
+  margin-bottom: 20px;
+}
+
+.edit-order-panel h3 {
+  margin-bottom: 12px;
+  font-size: 16px;
+}
+
+.orders-detail-table .empty-cell {
+  text-align: center;
+  padding: 24px;
+}
+
+.orders-detail-table tbody tr {
+  cursor: default;
+}
+
+.orders-detail-table tbody tr:hover {
+  background: #f8f9fa !important;
+}
+
+.orders-detail-table .row-editing {
+  background: #e8f4f8 !important;
+}
+
+.orders-detail-table .actions-cell {
+  white-space: nowrap;
+}
+
+.orders-detail-table .profit-positive {
+  color: #27ae60;
+  font-weight: 600;
+}
+
+.orders-detail-table .profit-negative {
+  color: #e74c3c;
+  font-weight: 600;
+}
+
+.orders-detail-table tfoot .totals-row {
+  background: #ecf0f1;
+  font-weight: 600;
+}
+
+.orders-detail-table tfoot td {
+  border-top: 2px solid #bdc3c7;
+}
+
+.form-group input[type="text"],
+.form-group input:not([type="checkbox"]):not([type="radio"]) {
+  pointer-events: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.form-group input[type="date"] {
+  cursor: pointer;
+}
+
 /* Layouts */
 .orders-layout {
   display: grid;
@@ -293,6 +562,82 @@ tbody tr:last-child td {
   flex: 1;
 }
 
+.archive-path {
+  font-size: 12px;
+  word-break: break-all;
+  color: #555;
+  margin: 4px 0 12px;
+}
+
+.archive-orders-table-wrap {
+  max-height: 400px;
+  overflow: auto;
+  margin-top: 16px;
+}
+
+.backup-note-inline {
+  font-size: 13px;
+  color: #666;
+  margin-top: 8px;
+}
+
+.danger-section {
+  border-color: #fadbd8;
+}
+
+.delete-tier {
+  margin-bottom: 24px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid #eee;
+}
+
+.delete-tier-all {
+  border-bottom: none;
+  margin-bottom: 0;
+}
+
+.delete-tier h3 {
+  font-size: 15px;
+  margin-bottom: 8px;
+  color: #c0392b;
+}
+
+.delete-week-row {
+  align-items: flex-end;
+}
+
+.btn-danger {
+  background: #c0392b;
+  color: white;
+  border: none;
+  padding: 10px 16px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: #a93226;
+}
+
+.btn-danger:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-link {
+  background: none;
+  border: none;
+  color: #3498db;
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: 13px;
+}
+
+.btn-link-danger {
+  color: #c0392b;
+}
+
 .backup-note,
 .export-note {
   background: #fff3cd;
@@ -383,13 +728,19 @@ tbody tr:last-child td {
   color: #27ae60;
 }
 
-/* Clickable table rows */
-tbody tr {
+/* Clickable table rows (buyers/sellers detail views) */
+.buyers-layout tbody tr,
+.sellers-layout tbody tr,
+.buyer-detail tbody tr,
+.seller-detail tbody tr {
   cursor: pointer;
   transition: background 0.2s;
 }
 
-tbody tr:hover {
+.buyers-layout tbody tr:hover,
+.sellers-layout tbody tr:hover,
+.buyer-detail tbody tr:hover,
+.seller-detail tbody tr:hover {
   background: #e8f4f8 !important;
 }
 
@@ -482,8 +833,31 @@ tbody tr:hover {
   .backup-layout {
     grid-template-columns: 1fr;
   }
+
+  .order-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .order-form-card-summary {
+    grid-template-columns: 1fr;
+  }
+
+  .order-create-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .btn-view-orders {
+    width: 100%;
+    text-align: center;
+  }
   
   .form-row {
+    grid-template-columns: 1fr;
+  }
+
+  .form-row-2,
+  .form-row-3 {
     grid-template-columns: 1fr;
   }
 

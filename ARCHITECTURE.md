@@ -3,124 +3,96 @@
 ## Folder Structure
 
 ```
-Electron App/
+business-accounts-tracker/
 ├── package.json
+├── STORAGE.md              # Weekly archive storage design
 ├── src/
 │   ├── main/
-│   │   ├── main.js          # Electron main process - app lifecycle
-│   │   ├── database.js      # SQLite database operations
-│   │   └── ipc-handlers.js  # IPC request handlers
+│   │   ├── main.js              # Lifecycle, graceful shutdown archive export
+│   │   ├── database.js          # app.db operations + storage orchestration
+│   │   ├── ipc-handlers.js      # IPC request handlers
+│   │   └── storage/
+│   │       ├── paths.js           # app.db, archives/, logs paths
+│   │       ├── schema.js          # Shared SQLite schema
+│   │       ├── week-utils.js      # ISO week keys (YYYY_W01)
+│   │       ├── logger.js          # storage.log
+│   │       └── archive-service.js # Export, import, browse archives
 │   ├── preload/
-│   │   └── preload.js       # Secure IPC bridge to renderer
+│   │   └── preload.js           # Secure IPC bridge
 │   └── renderer/
-│       ├── index.html       # UI markup
-│       ├── styles.css       # UI styling
-│       └── renderer.js     # UI logic and IPC calls
-└── ARCHITECTURE.md          # This file
+│       ├── components/          # React UI (incl. ArchivesTab, BackupTab)
+│       └── App.jsx
+└── ARCHITECTURE.md
 ```
+
+## Storage Model
+
+See [STORAGE.md](./STORAGE.md) for full detail.
+
+- **`app.db`**: Working database for the active session.
+- **`archives/YYYY_WNN.db`**: Weekly SQLite archives; orders partitioned by ISO week to avoid duplicate historical rows across files.
+- **Shutdown**: Export → validate → delete `app.db`.
+- **Startup**: Use existing `app.db` (crash recovery) or create and import from archives.
 
 ## Data Flow
 
 ### Process Separation
 
 1. **Main Process** (`src/main/main.js`)
-   - Manages Electron app lifecycle
-   - Initializes SQLite database on startup
-   - Sets up IPC handlers
-   - Creates and manages browser windows
+   - Initializes storage on startup
+   - Exports weekly archives on graceful quit
+   - IPC handlers
 
-2. **Preload Script** (`src/preload/preload.js`)
-   - Runs in isolated context with access to Node.js APIs
-   - Exposes secure API bridge to renderer via `contextBridge`
-   - Provides `window.electronAPI` object to renderer
+2. **Preload** (`src/preload/preload.js`)
+   - `contextBridge` → `window.electronAPI`
 
-3. **Renderer Process** (`src/renderer/`)
-   - Pure UI code (HTML/CSS/JavaScript)
-   - No direct Node.js access
-   - Communicates with main process via IPC through `window.electronAPI`
+3. **Renderer** (`src/renderer/`)
+   - UI only; IPC for all data access
 
 ### Database Layer
 
-**File**: `src/main/database.js`
+**Working DB**: `src/main/database.js` — all CRUD during a session.
 
-- Uses `better-sqlite3` for synchronous SQLite operations
-- Database file stored in Electron's `userData` directory: `construction_orders.db`
-- Three tables: `buyers`, `sellers`, `orders`
-- All database operations are synchronous and run in main process
+**Archives**: `src/main/storage/archive-service.js` — export/import, read-only historical queries.
+
+Uses `better-sqlite3`, WAL mode, transactions on archive writes.
 
 ### IPC Communication
 
-**Pattern**: Renderer → Preload → Main Process → Database → Response
+Renderer → Preload → Main → Database / Archive service → Response
 
-1. Renderer calls `window.electronAPI.createOrder(data)`
-2. Preload forwards to main process via `ipcRenderer.invoke()`
-3. Main process handler in `ipc-handlers.js` processes request
-4. Database operation executed in `database.js`
-5. Response sent back through IPC chain
-6. Renderer receives promise resolution with result
+Handlers return `{ success, data?, error? }`.
 
-### IPC Handlers
+**Storage / archive handlers:**
 
-All handlers follow this pattern:
-- `ipcMain.handle('handlerName', async (event, data) => {...})`
-- Returns `{ success: boolean, data?: any, error?: string }`
-
-**Available Handlers:**
-- `createBuyer` - Add new buyer
-- `fetchBuyers` - Get all buyers
-- `createSeller` - Add new seller
-- `fetchSellers` - Get all sellers
-- `createOrder` - Add new order (auto-calculates profit)
-- `fetchOrders` - Get all orders with joined buyer/seller names
+- `getStorageInfo`, `syncWeeklyArchives`, `openArchiveFolder`, `deleteWeeklyData`, `deleteAllData`
+- `listArchives`, `fetchArchiveOrders` (week view from app.db), archive order CRUD (dual-write)
 
 ### Database Schema
 
-**Buyers Table:**
-- `id` (INTEGER PRIMARY KEY)
-- `name` (TEXT NOT NULL)
-- `sites` (TEXT)
-- `contact` (TEXT)
+**buyers**, **sellers**, **orders** — same as before.
 
-**Sellers Table:**
-- `id` (INTEGER PRIMARY KEY)
-- `name` (TEXT NOT NULL)
-- `vehicles` (TEXT)
-- `contact` (TEXT)
+**storage_metadata** (replaces `backup_metadata`):
 
-**Orders Table:**
-- `id` (INTEGER PRIMARY KEY)
-- `buyer_id` (INTEGER FOREIGN KEY)
-- `seller_id` (INTEGER FOREIGN KEY)
-- `buyer_site` (TEXT)
-- `buying_price` (REAL NOT NULL)
-- `selling_price` (REAL NOT NULL)
-- `quantity` (REAL NOT NULL)
-- `profit` (REAL NOT NULL) - Auto-calculated: (selling_price - buying_price) * quantity
-- `delivery_status` (TEXT DEFAULT 'Delivered')
-- `date_time` (TEXT ISO string)
+- `schema_version`, `last_export_at`, `buyers_count`, `sellers_count`, `orders_count`
 
 ### Security Model
 
-- **Context Isolation**: Enabled - renderer cannot access Node.js directly
-- **Node Integration**: Disabled - renderer runs in sandbox
-- **Preload Bridge**: Only exposes specific IPC methods via `contextBridge`
-- **No HTTP Server**: All operations are local, no network exposure
+- Context isolation enabled
+- No network server
+- Archive folder is user-syncable (Google Drive, etc.)
 
 ### Startup Sequence
 
-1. Electron app starts → `main.js` executes
-2. `app.whenReady()` fires
-3. Database initialized → `initDatabase()` creates/opens SQLite file
-4. Tables created if they don't exist
-5. IPC handlers registered
-6. Browser window created with preload script
-7. Renderer loads `index.html`
-8. Renderer JavaScript initializes → loads buyers, sellers, orders
+1. `initDatabase()` — migration, app.db or import from archives
+2. `setupIPC()`
+3. Create window
 
 ### Shutdown Sequence
 
-1. User closes all windows
-2. `window-all-closed` event fires
-3. Database connection closed gracefully
-4. App quits
+1. `before-quit` → `shutdownStorage()`
+2. Export to weekly archives (temp file + validate + rename)
+3. Delete `app.db` on success
+4. `app.exit(0)`
 
+If export fails, `app.db` is retained.

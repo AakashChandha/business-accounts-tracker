@@ -10,9 +10,10 @@ This application helps construction businesses manage their material orders by:
 - **Managing Buyers & Sellers**: Maintain a database of buyers (with multiple sites) and sellers
 - **Payment Tracking**: Mark payments received from buyers and payments made to sellers
 - **Financial Reports**: View consolidated reports showing total bought, sold, pending payments, and profits
-- **Backup & Export**: Download backups of all orders and export data to Excel for external storage
+- **Weekly Archives**: Data is archived into ISO-week SQLite files on app close (sync folder to Google Drive)
+- **Export**: Excel export and optional JSON snapshots
 
-All data is stored locally on your computer using SQLite database - no internet connection required.
+Working data uses local SQLite (`app.db`). No internet required for daily use.
 
 ## Features
 
@@ -20,7 +21,8 @@ All data is stored locally on your computer using SQLite database - no internet 
 - 👥 **Buyers & Sellers**: Manage buyer and seller information with multiple sites per buyer
 - 💰 **Payment Tracking**: Track which orders have been paid by buyers and to sellers
 - 📊 **Reports**: View consolidated financial reports with date range filtering
-- 💾 **Backup**: Download complete backups of all orders for external storage
+- 💾 **Weekly archives**: Automatic export to `archives/YYYY_WNN.db` on app close
+- 📂 **Cloud sync**: Point Google Drive at the archives folder
 - 📄 **Excel Export**: Export orders to Excel format for reporting and analysis
 
 ## Setup Instructions
@@ -59,18 +61,35 @@ This will:
 - Launch the Electron desktop window
 - Open the application
 
-### Production Build
+### Production Build (Windows installer)
 
-To create a production build:
+Package the app as a Windows `.exe` installer using [electron-builder](https://www.electron.build/):
 
 ```bash
-npm run build
+npm install
+npm run dist
 ```
 
-Then run Electron:
+Output goes to the `release/` folder:
+
+| File | What it is |
+|------|------------|
+| `Construction Material Orders Setup 1.0.0.exe` | Installer users double-click to install |
+| `win-unpacked/` (after `npm run pack`) | Unpacked app folder for quick testing |
+
+**Quick test without installer:**
+
 ```bash
-npm start
+npm run pack
 ```
+
+Then run `release/win-unpacked/Construction Material Orders.exe`.
+
+**Notes:**
+
+- Build on Windows to get a Windows `.exe`. (Mac `.dmg` / Linux `.AppImage` use `electron-builder --mac` / `--linux`.)
+- User data still lives in `%APPDATA%\construction-orders-app\` — the installer only ships the app, not your database.
+- Windows may show “Unknown publisher” until you code-sign the app (optional; requires a certificate).
 
 ## How to Use
 
@@ -106,23 +125,22 @@ npm start
 - View consolidated financial data
 - Click on any card to see detailed order breakdown
 
-### 6. Backup Data
-- Go to the **Backup** tab
-- Click "Download Backup" to save all orders to a JSON file
-- Store the backup file on external storage (USB, HDD)
-- Use "Restore from Backup" to restore orders if needed
+### 6. Storage & archives
+- **Storage** tab: sync weekly archives manually, open archive folder, export JSON/Excel
+- **Archives** tab: browse read-only historical weekly databases
+- On app close, data is written to weekly archive files and `app.db` is removed until next launch
 
-## Database Location
+## Data locations
 
-The application stores all data locally in:
 ```
-%APPDATA%\construction-orders-app\construction_orders.db
+%APPDATA%\construction-orders-app\
+├── app.db              (working DB while app is open)
+├── storage.log
+└── archives\
+    └── 2026_W22.db     (weekly archive — sync this folder to Google Drive)
 ```
 
-On Windows, this is typically:
-```
-C:\Users\<YourUsername>\AppData\Roaming\construction-orders-app\construction_orders.db
-```
+See [STORAGE.md](./STORAGE.md) for migration from `construction_orders.db` and recovery details.
 
 ## Technology Stack
 

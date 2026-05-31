@@ -1,10 +1,19 @@
 import React, { useState, useEffect } from 'react';
+import OrdersListView from './OrdersListView';
+import { parseOrderDateInput, todayDateInputValue } from '../../main/storage/week-utils.js';
+
+function formatSavedDate(isoDateTime) {
+  const d = new Date(isoDateTime);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
 
 function OrdersTab() {
+  const [view, setView] = useState('form');
   const [buyers, setBuyers] = useState([]);
   const [sellers, setSellers] = useState([]);
-  const [orders, setOrders] = useState([]);
   const [formData, setFormData] = useState({
+    order_date: todayDateInputValue(),
     buyer_id: '',
     buyer_site: '',
     seller_id: '',
@@ -15,64 +24,48 @@ function OrdersTab() {
     delivery_status: 'Delivered'
   });
   const [profit, setProfit] = useState(0);
+  const [saveMessage, setSaveMessage] = useState('');
 
   useEffect(() => {
     if (window.electronAPI) {
-      loadData();
-    } else {
-      console.warn('electronAPI not available yet');
+      loadMasterData();
     }
   }, []);
 
-  const loadData = async () => {
-    if (!window.electronAPI) {
-      console.error('electronAPI is not available');
-      return;
-    }
-    try {
-      const [buyersRes, sellersRes, ordersRes] = await Promise.all([
-        window.electronAPI.fetchBuyers(),
-        window.electronAPI.fetchSellers(),
-        window.electronAPI.fetchOrders()
-      ]);
+  useEffect(() => {
+    const buying = parseFloat(formData.buying_price) || 0;
+    const selling = parseFloat(formData.selling_price) || 0;
+    const qty = parseFloat(formData.quantity) || 0;
+    setProfit((selling - buying) * qty);
+  }, [formData.buying_price, formData.selling_price, formData.quantity]);
 
+  const loadMasterData = async () => {
+    if (!window.electronAPI) return;
+    try {
+      const [buyersRes, sellersRes] = await Promise.all([
+        window.electronAPI.fetchBuyers(),
+        window.electronAPI.fetchSellers()
+      ]);
       if (buyersRes.success) setBuyers(buyersRes.data);
       if (sellersRes.success) setSellers(sellersRes.data);
-      if (ordersRes.success) setOrders(ordersRes.data);
     } catch (error) {
       console.error('Error loading data:', error);
     }
   };
 
-  const calculateProfit = () => {
-    const buying = parseFloat(formData.buying_price) || 0;
-    const selling = parseFloat(formData.selling_price) || 0;
-    const qty = parseFloat(formData.quantity) || 0;
-    setProfit((selling - buying) * qty);
-  };
-
-  useEffect(() => {
-    calculateProfit();
-  }, [formData.buying_price, formData.selling_price, formData.quantity]);
-
-  const handleInputChange = (e) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
-  };
-
   const handleBuyerChange = (e) => {
-    const buyerId = parseInt(e.target.value);
-    setFormData(prev => ({ ...prev, buyer_id: buyerId, buyer_site: '' }));
-    
-    const buyer = buyers.find(b => b.id === buyerId);
-    if (buyer && buyer.sites) {
+    const buyerId = e.target.value;
+    setFormData((prev) => ({ ...prev, buyer_id: buyerId, buyer_site: '' }));
+
+    const buyer = buyers.find((b) => String(b.id) === buyerId);
+    if (buyer?.sites) {
       try {
         const sites = JSON.parse(buyer.sites);
         if (Array.isArray(sites) && sites.length > 0) {
-          setFormData(prev => ({ ...prev, buyer_site: sites[0] }));
+          setFormData((prev) => ({ ...prev, buyer_site: sites[0] }));
         }
-      } catch (e) {
-        // Not JSON, ignore
+      } catch {
+        // not JSON
       }
     }
   };
@@ -84,20 +77,33 @@ function OrdersTab() {
       return;
     }
     try {
+      if (!formData.order_date) {
+        alert('Please select an order date.');
+        return;
+      }
+
+      const date_time = parseOrderDateInput(formData.order_date, { required: true });
+
       const response = await window.electronAPI.createOrder({
-        ...formData,
-        buyer_id: parseInt(formData.buyer_id),
-        seller_id: parseInt(formData.seller_id),
+        buyer_id: parseInt(formData.buyer_id, 10),
+        seller_id: parseInt(formData.seller_id, 10),
+        buyer_site: formData.buyer_site,
+        product: formData.product,
         buying_price: parseFloat(formData.buying_price),
         selling_price: parseFloat(formData.selling_price),
         quantity: parseFloat(formData.quantity),
+        delivery_status: formData.delivery_status,
+        order_date: formData.order_date,
+        date_time,
         paid_by_buyer: false,
         paid_to_seller: false
       });
 
       if (response.success) {
-        alert('Order saved successfully!');
+        setSaveMessage(`Order saved for ${formatSavedDate(response.data.date_time)}.`);
+        setTimeout(() => setSaveMessage(''), 4000);
         setFormData({
+          order_date: todayDateInputValue(),
           buyer_id: '',
           buyer_site: '',
           seller_id: '',
@@ -108,33 +114,6 @@ function OrdersTab() {
           delivery_status: 'Delivered'
         });
         setProfit(0);
-        loadData();
-      } else {
-        alert('Error: ' + response.error);
-      }
-    } catch (error) {
-      alert('Error: ' + error.message);
-    }
-  };
-
-  const handlePaymentChange = async (orderId, type, checked) => {
-    if (!window.electronAPI) {
-      console.warn('electronAPI not available');
-      return;
-    }
-    try {
-      const order = orders.find(o => o.id === orderId);
-      const paidByBuyer = type === 'buyer' ? checked : (order?.paid_by_buyer === 1);
-      const paidToSeller = type === 'seller' ? checked : (order?.paid_to_seller === 1);
-
-      const response = await window.electronAPI.updateOrderPayment({
-        orderId,
-        paidByBuyer,
-        paidToSeller
-      });
-
-      if (response.success) {
-        loadData();
       } else {
         alert('Error: ' + response.error);
       }
@@ -145,161 +124,180 @@ function OrdersTab() {
 
   const buyerSites = () => {
     if (!formData.buyer_id) return [];
-    const buyer = buyers.find(b => b.id === parseInt(formData.buyer_id));
-    if (!buyer || !buyer.sites) return [];
+    const buyer = buyers.find((b) => String(b.id) === formData.buyer_id);
+    if (!buyer?.sites) return [];
     try {
       return JSON.parse(buyer.sites);
     } catch {
-      return buyer.sites.split(',').map(s => s.trim());
+      return buyer.sites.split(',').map((s) => s.trim());
     }
   };
 
+  if (view === 'list') {
+    return <OrdersListView onBack={() => setView('form')} />;
+  }
+
   return (
-    <div className="orders-layout">
-      <section className="form-section">
-        <h2>Add New Order</h2>
-        <form onSubmit={handleSubmit}>
-          <div className="form-group">
-            <label>Buyer *</label>
-            <select name="buyer_id" value={formData.buyer_id} onChange={handleBuyerChange} required>
-              <option value="">Select Buyer</option>
-              {buyers.map(buyer => (
-                <option key={buyer.id} value={buyer.id}>{buyer.name}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-group">
-            <label>Buyer Site</label>
-            <select name="buyer_site" value={formData.buyer_site} onChange={handleInputChange}>
-              <option value="">Select Site</option>
-              {buyerSites().map((site, idx) => (
-                <option key={idx} value={site}>{site}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-group">
-            <label>Seller *</label>
-            <select name="seller_id" value={formData.seller_id} onChange={handleInputChange} required>
-              <option value="">Select Seller</option>
-              {sellers.map(seller => (
-                <option key={seller.id} value={seller.id}>{seller.name}</option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-group">
-            <label>Product *</label>
-            <input type="text" name="product" value={formData.product} onChange={handleInputChange} required />
-          </div>
-
-          <div className="form-row">
-            <div className="form-group">
-              <label>Buying Price</label>
-              <input type="number" step="0.01" name="buying_price" value={formData.buying_price} onChange={handleInputChange} required />
-            </div>
-            <div className="form-group">
-              <label>Selling Price</label>
-              <input type="number" step="0.01" name="selling_price" value={formData.selling_price} onChange={handleInputChange} required />
-            </div>
-            <div className="form-group">
-              <label>Quantity</label>
-              <input type="number" step="0.01" name="quantity" value={formData.quantity} onChange={handleInputChange} required />
-            </div>
-          </div>
-
-          <div className="form-group">
-            <label>Profit (Auto-calculated)</label>
-            <input type="number" value={profit.toFixed(2)} readOnly />
-          </div>
-
-          <div className="form-group">
-            <label>Delivery Status *</label>
-            <select name="delivery_status" value={formData.delivery_status} onChange={handleInputChange} required>
-              <option value="Delivered">Delivered</option>
-              <option value="Pending">Pending</option>
-            </select>
-          </div>
-
-          <button type="submit" className="btn-primary">Save Order</button>
-        </form>
-      </section>
-
-      <section className="orders-section">
-        <h2>All Orders</h2>
-        <div className="table-container">
-          <table>
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Product</th>
-                <th>Buyer</th>
-                <th>Site</th>
-                <th>Seller</th>
-                <th>Buying Price</th>
-                <th>Selling Price</th>
-                <th>Quantity</th>
-                <th>Profit</th>
-                <th>Status</th>
-                <th>Paid by Buyer</th>
-                <th>Paid to Seller</th>
-              </tr>
-            </thead>
-            <tbody>
-              {orders.length === 0 ? (
-                <tr>
-                  <td colSpan="12" style={{ textAlign: 'center', padding: '20px' }}>No orders found</td>
-                </tr>
-              ) : (
-                orders.map(order => (
-                  <tr key={order.id}>
-                    <td>{new Date(order.date_time).toLocaleString()}</td>
-                    <td>{order.product || '-'}</td>
-                    <td>{order.buyer_name || 'N/A'}</td>
-                    <td>{order.buyer_site || '-'}</td>
-                    <td>{order.seller_name || 'N/A'}</td>
-                    <td>{parseFloat(order.buying_price).toFixed(2)}</td>
-                    <td>{parseFloat(order.selling_price).toFixed(2)}</td>
-                    <td>{parseFloat(order.quantity).toFixed(2)}</td>
-                    <td style={{ fontWeight: 'bold', color: order.profit >= 0 ? '#27ae60' : '#e74c3c' }}>
-                      {parseFloat(order.profit).toFixed(2)}
-                    </td>
-                    <td>
-                      <span style={{
-                        padding: '4px 8px',
-                        borderRadius: '4px',
-                        background: order.delivery_status === 'Delivered' ? '#27ae60' : '#f39c12',
-                        color: 'white',
-                        fontSize: '12px'
-                      }}>
-                        {order.delivery_status}
-                      </span>
-                    </td>
-                    <td>
-                      <input
-                        type="checkbox"
-                        checked={order.paid_by_buyer === 1}
-                        onChange={(e) => handlePaymentChange(order.id, 'buyer', e.target.checked)}
-                      />
-                    </td>
-                    <td>
-                      <input
-                        type="checkbox"
-                        checked={order.paid_to_seller === 1}
-                        onChange={(e) => handlePaymentChange(order.id, 'seller', e.target.checked)}
-                      />
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+    <div className="order-create-page">
+      <div className="order-create-toolbar">
+        <div className="order-create-heading">
+          <h2>New Order</h2>
+          <p>Record a construction material order for the current week</p>
+          {saveMessage && <p className="save-toast">{saveMessage}</p>}
         </div>
-      </section>
+        <button
+          type="button"
+          className="btn-view-orders"
+          onClick={() => setView('list')}
+        >
+          View Orders
+        </button>
+      </div>
+
+      <form className="order-create-form" onSubmit={handleSubmit}>
+        <div className="order-form-grid">
+          <section className="order-form-card">
+            <h3>Buyer &amp; Seller</h3>
+            <div className="form-group">
+              <label htmlFor="order-date">Order date *</label>
+              <input
+                id="order-date"
+                type="date"
+                value={formData.order_date}
+                onChange={(e) => setFormData((p) => ({ ...p, order_date: e.target.value }))}
+                required
+              />
+            </div>
+            <div className="form-row form-row-2">
+              <div className="form-group">
+                <label htmlFor="order-buyer">Buyer *</label>
+                <select
+                  id="order-buyer"
+                  value={formData.buyer_id}
+                  onChange={handleBuyerChange}
+                  required
+                >
+                  <option value="">Select buyer</option>
+                  {buyers.map((buyer) => (
+                    <option key={buyer.id} value={buyer.id}>{buyer.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="form-group">
+                <label htmlFor="order-site">Delivery site</label>
+                <select
+                  id="order-site"
+                  value={formData.buyer_site}
+                  onChange={(e) => setFormData((p) => ({ ...p, buyer_site: e.target.value }))}
+                >
+                  <option value="">Select site</option>
+                  {buyerSites().map((site, idx) => (
+                    <option key={idx} value={site}>{site}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="form-group">
+              <label htmlFor="order-seller">Seller *</label>
+              <select
+                id="order-seller"
+                value={formData.seller_id}
+                onChange={(e) => setFormData((p) => ({ ...p, seller_id: e.target.value }))}
+                required
+              >
+                <option value="">Select seller</option>
+                {sellers.map((seller) => (
+                  <option key={seller.id} value={seller.id}>{seller.name}</option>
+                ))}
+              </select>
+            </div>
+          </section>
+
+          <section className="order-form-card">
+            <h3>Product &amp; pricing</h3>
+            <div className="form-group">
+              <label htmlFor="order-product">Product *</label>
+              <input
+                id="order-product"
+                type="text"
+                value={formData.product}
+                onChange={(e) => setFormData((p) => ({ ...p, product: e.target.value }))}
+                placeholder="e.g. Cement, Sand, Steel rods"
+                autoComplete="off"
+                required
+              />
+            </div>
+            <div className="form-row form-row-3">
+              <div className="form-group">
+                <label htmlFor="order-buying">Buying price (₹) *</label>
+                <input
+                  id="order-buying"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={formData.buying_price}
+                  onChange={(e) => setFormData((p) => ({ ...p, buying_price: e.target.value }))}
+                  placeholder="0.00"
+                  required
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="order-selling">Selling price (₹) *</label>
+                <input
+                  id="order-selling"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={formData.selling_price}
+                  onChange={(e) => setFormData((p) => ({ ...p, selling_price: e.target.value }))}
+                  placeholder="0.00"
+                  required
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor="order-qty">Quantity *</label>
+                <input
+                  id="order-qty"
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={formData.quantity}
+                  onChange={(e) => setFormData((p) => ({ ...p, quantity: e.target.value }))}
+                  placeholder="0"
+                  required
+                />
+              </div>
+            </div>
+          </section>
+
+          <section className="order-form-card order-form-card-summary">
+            <h3>Summary</h3>
+            <div className="profit-display">
+              <span className="profit-label">Estimated profit</span>
+              <span className={`profit-value ${profit >= 0 ? 'positive' : 'negative'}`}>
+                ₹{profit.toFixed(2)}
+              </span>
+            </div>
+            <div className="form-group">
+              <label htmlFor="order-status">Delivery status *</label>
+              <select
+                id="order-status"
+                value={formData.delivery_status}
+                onChange={(e) => setFormData((p) => ({ ...p, delivery_status: e.target.value }))}
+                required
+              >
+                <option value="Delivered">Delivered</option>
+                <option value="Pending">Pending</option>
+              </select>
+            </div>
+            <button type="submit" className="btn-primary btn-save-order">
+              Save Order
+            </button>
+          </section>
+        </div>
+      </form>
     </div>
   );
 }
 
 export default OrdersTab;
-

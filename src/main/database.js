@@ -1,73 +1,121 @@
 import Database from 'better-sqlite3';
-import { app } from 'electron';
-import { join } from 'path';
+import { existsSync } from 'fs';
+import { getAppDbPath } from './storage/paths.js';
+import { initSchema, configureDatabasePragmas } from './storage/schema.js';
+import {
+  exportAppDbToWeeklyArchives,
+  importArchivesIntoAppDb,
+  deleteAppDbFile,
+  migrateLegacyDatabaseIfNeeded,
+  listArchives as listArchivesFromService,
+  getArchiveConsolidatedReport,
+  getArchiveDirForUser,
+  deleteWeeklyData,
+  deleteAllData,
+  listWeeksWithData
+} from './storage/archive-service.js';
+import { logInfo, logWarn, logError } from './storage/logger.js';
+import {
+  isDateTimeInWeek,
+  getWeekKey,
+  parseWeekKey,
+  formatWeekLabel
+} from './storage/week-utils.js';
 
 let db = null;
+let shutdownInProgress = false;
+
+function openAppDatabase() {
+  const dbPath = getAppDbPath();
+  const database = new Database(dbPath);
+  configureDatabasePragmas(database);
+  initSchema(database);
+  return database;
+}
+
+/** WAL checkpoint — only before archive export, not on every write. */
+function checkpoint(force = false) {
+  if (db && force) {
+    db.pragma('wal_checkpoint(PASSIVE)');
+  }
+}
 
 export async function initDatabase() {
-  const userDataPath = app.getPath('userData');
-  const dbPath = join(userDataPath, 'construction_orders.db');
-  
-  db = new Database(dbPath);
-  
-  // Create tables
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS buyers (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL,
-      sites TEXT,
-      contact TEXT
-    );
-    
-    CREATE TABLE IF NOT EXISTS sellers (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL,
-      vehicles TEXT,
-      contact TEXT
-    );
-    
-    CREATE TABLE IF NOT EXISTS orders (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      buyer_id INTEGER NOT NULL,
-      seller_id INTEGER NOT NULL,
-      buyer_site TEXT,
-      product TEXT,
-      buying_price REAL NOT NULL,
-      selling_price REAL NOT NULL,
-      quantity REAL NOT NULL,
-      profit REAL NOT NULL,
-      delivery_status TEXT NOT NULL DEFAULT 'Delivered',
-      paid_by_buyer INTEGER DEFAULT 0,
-      paid_to_seller INTEGER DEFAULT 0,
-      date_time TEXT NOT NULL,
-      FOREIGN KEY (buyer_id) REFERENCES buyers(id),
-      FOREIGN KEY (seller_id) REFERENCES sellers(id)
-    );
-    
-    CREATE TABLE IF NOT EXISTS backup_metadata (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      last_backup_date TEXT
-    );
-  `);
-  
-  // Add new columns if they don't exist (for existing databases)
-  try {
-    db.exec('ALTER TABLE orders ADD COLUMN product TEXT');
-  } catch (e) {
-    // Column already exists, ignore
+  logInfo('Database startup initiated');
+
+  const migration = migrateLegacyDatabaseIfNeeded();
+  if (migration.migrated) {
+    logInfo('Legacy database migrated to weekly archive storage');
   }
-  try {
-    db.exec('ALTER TABLE orders ADD COLUMN paid_by_buyer INTEGER DEFAULT 0');
-  } catch (e) {
-    // Column already exists, ignore
+
+  const appDbPath = getAppDbPath();
+  const appDbExists = existsSync(appDbPath);
+
+  if (appDbExists) {
+    logInfo('Found existing app.db — using working database', { appDbPath });
+    db = openAppDatabase();
+    return db;
   }
-  try {
-    db.exec('ALTER TABLE orders ADD COLUMN paid_to_seller INTEGER DEFAULT 0');
-  } catch (e) {
-    // Column already exists, ignore
+
+  logInfo('app.db not found — creating and importing from archives');
+  db = openAppDatabase();
+
+  const importResult = importArchivesIntoAppDb(db);
+  if (importResult.imported) {
+    logInfo('Imported data from weekly archives into app.db', importResult);
+  } else {
+    logInfo('Started with empty app.db (no archives to import)');
   }
-  
+
   return db;
+}
+
+export async function shutdownStorage() {
+  if (shutdownInProgress) {
+    logWarn('Shutdown storage already in progress');
+    return { success: true, skipped: true };
+  }
+  if (!db) {
+    logWarn('Shutdown storage called with no open database');
+    return { success: true, skipped: true };
+  }
+
+  shutdownInProgress = true;
+  logInfo('Storage shutdown started');
+
+  try {
+    checkpoint(true);
+    const exportResult = exportAppDbToWeeklyArchives(db);
+    db.close();
+    db = null;
+    deleteAppDbFile();
+    logInfo('Storage shutdown completed', exportResult);
+    return { success: true, ...exportResult };
+  } catch (error) {
+    logError('Storage shutdown failed — keeping app.db for recovery', { error: error.message });
+    if (!db) {
+      try {
+        db = openAppDatabase();
+      } catch {
+        // cannot reopen
+      }
+    }
+    return { success: false, error: error.message };
+  } finally {
+    shutdownInProgress = false;
+  }
+}
+
+export async function closeDatabase() {
+  if (!db) return;
+  try {
+    db.close();
+    logInfo('Database connection closed');
+  } catch (error) {
+    logError('Error closing database', { error: error.message });
+  } finally {
+    db = null;
+  }
 }
 
 export function getDatabase() {
@@ -77,16 +125,27 @@ export function getDatabase() {
   return db;
 }
 
-export async function closeDatabase() {
-  if (db) {
-    db.close();
-    db = null;
+function assertOrderInWeek(order, weekKey) {
+  if (!order) {
+    throw new Error('Order not found');
+  }
+  if (!isDateTimeInWeek(order.date_time, weekKey)) {
+    throw new Error(`Order does not belong to ${formatWeekLabel(weekKey)}`);
   }
 }
 
-// Buyers operations
+function fetchOrderWithNames(orderId) {
+  return db.prepare(`
+    SELECT o.*, b.name as buyer_name, s.name as seller_name
+    FROM orders o
+    LEFT JOIN buyers b ON o.buyer_id = b.id
+    LEFT JOIN sellers s ON o.seller_id = s.id
+    WHERE o.id = ?
+  `).get(orderId);
+}
+
+// --- Buyers ---
 export function createBuyer(name, sites, contact) {
-  // sites can be a JSON array or comma-separated string
   const sitesJson = Array.isArray(sites) ? JSON.stringify(sites) : (sites || '');
   const stmt = db.prepare('INSERT INTO buyers (name, sites, contact) VALUES (?, ?, ?)');
   const result = stmt.run(name, sitesJson, contact || '');
@@ -95,22 +154,21 @@ export function createBuyer(name, sites, contact) {
 
 export function updateBuyer(id, name, sites, contact) {
   const sitesJson = Array.isArray(sites) ? JSON.stringify(sites) : (sites || '');
-  const stmt = db.prepare('UPDATE buyers SET name = ?, sites = ?, contact = ? WHERE id = ?');
-  stmt.run(name, sitesJson, contact || '', id);
+  db.prepare('UPDATE buyers SET name = ?, sites = ?, contact = ? WHERE id = ?').run(
+    name, sitesJson, contact || '', id
+  );
   return { id, name, sites: sitesJson, contact: contact || '' };
 }
 
 export function deleteBuyer(id) {
-  const stmt = db.prepare('DELETE FROM buyers WHERE id = ?');
-  stmt.run(id);
+  db.prepare('DELETE FROM buyers WHERE id = ?').run(id);
 }
 
 export function fetchBuyers() {
-  const stmt = db.prepare('SELECT * FROM buyers ORDER BY name');
-  return stmt.all();
+  return db.prepare('SELECT * FROM buyers ORDER BY name').all();
 }
 
-// Sellers operations
+// --- Sellers ---
 export function createSeller(name, vehicles, contact) {
   const stmt = db.prepare('INSERT INTO sellers (name, vehicles, contact) VALUES (?, ?, ?)');
   const result = stmt.run(name, vehicles || '', contact || '');
@@ -118,34 +176,39 @@ export function createSeller(name, vehicles, contact) {
 }
 
 export function updateSeller(id, name, vehicles, contact) {
-  const stmt = db.prepare('UPDATE sellers SET name = ?, vehicles = ?, contact = ? WHERE id = ?');
-  stmt.run(name, vehicles || '', contact || '', id);
+  db.prepare('UPDATE sellers SET name = ?, vehicles = ?, contact = ? WHERE id = ?').run(
+    name, vehicles || '', contact || '', id
+  );
   return { id, name, vehicles: vehicles || '', contact: contact || '' };
 }
 
 export function deleteSeller(id) {
-  const stmt = db.prepare('DELETE FROM sellers WHERE id = ?');
-  stmt.run(id);
+  db.prepare('DELETE FROM sellers WHERE id = ?').run(id);
 }
 
 export function fetchSellers() {
-  const stmt = db.prepare('SELECT * FROM sellers ORDER BY name');
-  return stmt.all();
+  return db.prepare('SELECT * FROM sellers ORDER BY name').all();
 }
 
-// Orders operations
+// --- Orders (app.db only during session; archives updated on sync/shutdown) ---
 export function createOrder(orderData) {
-  const { buyer_id, seller_id, buyer_site, product, buying_price, selling_price, quantity, delivery_status, paid_by_buyer, paid_to_seller } = orderData;
+  const {
+    buyer_id, seller_id, buyer_site, product,
+    buying_price, selling_price, quantity,
+    delivery_status, paid_by_buyer, paid_to_seller,
+    date_time
+  } = orderData;
+  if (!date_time) {
+    throw new Error('Order date_time is required');
+  }
   const profit = (selling_price - buying_price) * quantity;
-  const date_time = new Date().toISOString();
-  
-  const stmt = db.prepare(`
-    INSERT INTO orders 
+  const orderDateTime = date_time;
+
+  const result = db.prepare(`
+    INSERT INTO orders
     (buyer_id, seller_id, buyer_site, product, buying_price, selling_price, quantity, profit, delivery_status, paid_by_buyer, paid_to_seller, date_time)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  
-  const result = stmt.run(
+  `).run(
     buyer_id,
     seller_id,
     buyer_site || '',
@@ -157,9 +220,9 @@ export function createOrder(orderData) {
     delivery_status || 'Delivered',
     paid_by_buyer ? 1 : 0,
     paid_to_seller ? 1 : 0,
-    date_time
+    orderDateTime
   );
-  
+
   return {
     id: result.lastInsertRowid,
     buyer_id,
@@ -173,70 +236,61 @@ export function createOrder(orderData) {
     delivery_status: delivery_status || 'Delivered',
     paid_by_buyer: paid_by_buyer ? 1 : 0,
     paid_to_seller: paid_to_seller ? 1 : 0,
-    date_time
+    date_time: orderDateTime
   };
 }
 
 export function updateOrderPayment(orderId, paidByBuyer, paidToSeller) {
-  const stmt = db.prepare('UPDATE orders SET paid_by_buyer = ?, paid_to_seller = ? WHERE id = ?');
-  stmt.run(paidByBuyer ? 1 : 0, paidToSeller ? 1 : 0, orderId);
+  db.prepare('UPDATE orders SET paid_by_buyer = ?, paid_to_seller = ? WHERE id = ?').run(
+    paidByBuyer ? 1 : 0,
+    paidToSeller ? 1 : 0,
+    orderId
+  );
 }
 
 export function fetchOrdersByBuyer(buyerId, startDate, endDate) {
-  const stmt = db.prepare(`
-    SELECT 
-      o.*,
-      b.name as buyer_name,
-      s.name as seller_name
+  return db.prepare(`
+    SELECT o.*, b.name as buyer_name, s.name as seller_name
     FROM orders o
     LEFT JOIN buyers b ON o.buyer_id = b.id
     LEFT JOIN sellers s ON o.seller_id = s.id
     WHERE o.buyer_id = ? AND o.date_time >= ? AND o.date_time <= ?
     ORDER BY o.date_time DESC
-  `);
-  return stmt.all(buyerId, startDate, endDate);
+  `).all(buyerId, startDate, endDate);
 }
 
 export function fetchOrdersBySeller(sellerId, startDate, endDate) {
-  const stmt = db.prepare(`
-    SELECT 
-      o.*,
-      b.name as buyer_name,
-      s.name as seller_name
+  return db.prepare(`
+    SELECT o.*, b.name as buyer_name, s.name as seller_name
     FROM orders o
     LEFT JOIN buyers b ON o.buyer_id = b.id
     LEFT JOIN sellers s ON o.seller_id = s.id
     WHERE o.seller_id = ? AND o.date_time >= ? AND o.date_time <= ?
     ORDER BY o.date_time DESC
-  `);
-  return stmt.all(sellerId, startDate, endDate);
+  `).all(sellerId, startDate, endDate);
 }
 
 export function calculateBuyerPendingAmount(buyerId, startDate, endDate) {
-  const stmt = db.prepare(`
-    SELECT 
-      SUM(CASE WHEN paid_by_buyer = 0 THEN selling_price * quantity ELSE 0 END) as pending_amount
+  const result = db.prepare(`
+    SELECT SUM(CASE WHEN paid_by_buyer = 0 THEN selling_price * quantity ELSE 0 END) as pending_amount
     FROM orders
     WHERE buyer_id = ? AND date_time >= ? AND date_time <= ?
-  `);
-  const result = stmt.get(buyerId, startDate, endDate);
+  `).get(buyerId, startDate, endDate);
   return result.pending_amount || 0;
 }
 
 export function calculateSellerPendingAmount(sellerId, startDate, endDate) {
-  const stmt = db.prepare(`
-    SELECT 
-      SUM(CASE WHEN paid_to_seller = 0 THEN buying_price * quantity ELSE 0 END) as pending_amount
+  const result = db.prepare(`
+    SELECT SUM(CASE WHEN paid_to_seller = 0 THEN buying_price * quantity ELSE 0 END) as pending_amount
     FROM orders
     WHERE seller_id = ? AND date_time >= ? AND date_time <= ?
-  `);
-  const result = stmt.get(sellerId, startDate, endDate);
+  `).get(sellerId, startDate, endDate);
   return result.pending_amount || 0;
 }
 
 export function getConsolidatedReport(startDate, endDate) {
-  const stmt = db.prepare(`
-    SELECT 
+  const result = db.prepare(`
+    SELECT
       SUM(buying_price * quantity) as total_bought,
       SUM(selling_price * quantity) as total_sold,
       SUM(CASE WHEN paid_to_seller = 0 THEN buying_price * quantity ELSE 0 END) as total_to_pay,
@@ -244,8 +298,7 @@ export function getConsolidatedReport(startDate, endDate) {
       SUM(profit) as total_profit
     FROM orders
     WHERE date_time >= ? AND date_time <= ?
-  `);
-  const result = stmt.get(startDate, endDate);
+  `).get(startDate, endDate);
   return {
     total_bought: result.total_bought || 0,
     total_sold: result.total_sold || 0,
@@ -256,98 +309,132 @@ export function getConsolidatedReport(startDate, endDate) {
 }
 
 export function fetchOrders() {
-  const stmt = db.prepare(`
-    SELECT 
-      o.*,
-      b.name as buyer_name,
-      s.name as seller_name
+  return db.prepare(`
+    SELECT o.*, b.name as buyer_name, s.name as seller_name
     FROM orders o
     LEFT JOIN buyers b ON o.buyer_id = b.id
     LEFT JOIN sellers s ON o.seller_id = s.id
     ORDER BY o.date_time DESC
-  `);
-  return stmt.all();
+  `).all();
 }
 
 export function fetchOrdersByDateRange(startDate, endDate) {
-  const stmt = db.prepare(`
-    SELECT 
-      o.*,
-      b.name as buyer_name,
-      s.name as seller_name
+  return db.prepare(`
+    SELECT o.*, b.name as buyer_name, s.name as seller_name
     FROM orders o
     LEFT JOIN buyers b ON o.buyer_id = b.id
     LEFT JOIN sellers s ON o.seller_id = s.id
     WHERE o.date_time >= ? AND o.date_time <= ?
     ORDER BY o.date_time DESC
-  `);
-  return stmt.all(startDate, endDate);
+  `).all(startDate, endDate);
 }
 
-// Backup functions
-export function getLastBackupDate() {
-  const stmt = db.prepare('SELECT last_backup_date FROM backup_metadata ORDER BY id DESC LIMIT 1');
-  const result = stmt.get();
-  return result ? result.last_backup_date : null;
+export function fetchWeekOrders(weekKey) {
+  parseWeekKey(weekKey);
+  return fetchOrders().filter((o) => isDateTimeInWeek(o.date_time, weekKey));
 }
 
-export function updateLastBackupDate(dateTime) {
-  // Check if record exists
-  const checkStmt = db.prepare('SELECT id FROM backup_metadata LIMIT 1');
-  const exists = checkStmt.get();
-  
-  if (exists) {
-    const updateStmt = db.prepare('UPDATE backup_metadata SET last_backup_date = ? WHERE id = ?');
-    updateStmt.run(dateTime, exists.id);
-  } else {
-    const insertStmt = db.prepare('INSERT INTO backup_metadata (last_backup_date) VALUES (?)');
-    insertStmt.run(dateTime);
+// --- Week-scoped order edits (app.db only; persisted to archives on sync/shutdown) ---
+export function updateArchiveOrderForWeek(weekKey, orderId, orderData) {
+  parseWeekKey(weekKey);
+  const existing = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  assertOrderInWeek(existing, weekKey);
+
+  const date_time = orderData.date_time ?? existing.date_time;
+  if (!isDateTimeInWeek(date_time, weekKey)) {
+    throw new Error(`Order date must fall in ${formatWeekLabel(weekKey)}`);
   }
+
+  const buying_price = orderData.buying_price ?? existing.buying_price;
+  const selling_price = orderData.selling_price ?? existing.selling_price;
+  const quantity = orderData.quantity ?? existing.quantity;
+  const profit = (selling_price - buying_price) * quantity;
+
+  db.prepare(`
+    UPDATE orders SET
+      buyer_id = ?, seller_id = ?, buyer_site = ?, product = ?,
+      buying_price = ?, selling_price = ?, quantity = ?, profit = ?,
+      delivery_status = ?, date_time = ?
+    WHERE id = ?
+  `).run(
+    orderData.buyer_id ?? existing.buyer_id,
+    orderData.seller_id ?? existing.seller_id,
+    orderData.buyer_site ?? existing.buyer_site ?? '',
+    orderData.product ?? existing.product ?? '',
+    buying_price,
+    selling_price,
+    quantity,
+    profit,
+    orderData.delivery_status ?? existing.delivery_status ?? 'Delivered',
+    date_time,
+    orderId
+  );
+
+  return fetchOrderWithNames(orderId);
 }
 
-export function exportAllOrders() {
-  const stmt = db.prepare(`
-    SELECT 
-      o.*,
-      b.name as buyer_name,
-      s.name as seller_name
-    FROM orders o
-    LEFT JOIN buyers b ON o.buyer_id = b.id
-    LEFT JOIN sellers s ON o.seller_id = s.id
-    ORDER BY o.date_time ASC
-  `);
-  return stmt.all();
+export function updateArchiveOrderPaymentForWeek(weekKey, orderId, paidByBuyer, paidToSeller) {
+  parseWeekKey(weekKey);
+  const existing = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  assertOrderInWeek(existing, weekKey);
+  updateOrderPayment(orderId, paidByBuyer, paidToSeller);
 }
 
-export function restoreOrders(ordersData) {
-  // Use a transaction for atomicity
-  const transaction = db.transaction((orders) => {
-    const stmt = db.prepare(`
-      INSERT OR REPLACE INTO orders 
-      (id, buyer_id, seller_id, buyer_site, product, buying_price, selling_price, quantity, profit, delivery_status, paid_by_buyer, paid_to_seller, date_time)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    
-    for (const order of orders) {
-      stmt.run(
-        order.id,
-        order.buyer_id,
-        order.seller_id,
-        order.buyer_site || '',
-        order.product || '',
-        order.buying_price,
-        order.selling_price,
-        order.quantity,
-        order.profit,
-        order.delivery_status || 'Delivered',
-        order.paid_by_buyer || 0,
-        order.paid_to_seller || 0,
-        order.date_time
-      );
-    }
-  });
-  
-  transaction(ordersData);
-  return { restored: ordersData.length };
+export function deleteArchiveOrderForWeek(weekKey, orderId) {
+  parseWeekKey(weekKey);
+  const existing = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
+  assertOrderInWeek(existing, weekKey);
+  db.prepare('DELETE FROM orders WHERE id = ?').run(orderId);
 }
 
+export function deleteWeeklyDataForWeek(weekKey) {
+  return deleteWeeklyData(db, weekKey);
+}
+
+export function deleteAllApplicationData() {
+  return deleteAllData(db);
+}
+
+export function listArchives() {
+  return listArchivesFromService(db);
+}
+
+export { getArchiveConsolidatedReport, getArchiveDirForUser };
+
+export function getStorageMetadata() {
+  const row = db.prepare('SELECT * FROM storage_metadata WHERE id = 1').get();
+  return row || null;
+}
+
+export function getStorageInfoPayload() {
+  return {
+    metadata: getStorageMetadata(),
+    archiveDir: getArchiveDirForUser(),
+    archives: listArchives(db),
+    weeksWithData: listWeeksWithData(db),
+    currentWeekKey: getWeekKey()
+  };
+}
+
+export function getLastBackupDate() {
+  const meta = getStorageMetadata();
+  return meta?.last_export_at || null;
+}
+
+export function syncWeeklyArchives() {
+  checkpoint(true);
+  const result = exportAppDbToWeeklyArchives(db);
+  const buyers = db.prepare('SELECT COUNT(*) as c FROM buyers').get().c;
+  const sellers = db.prepare('SELECT COUNT(*) as c FROM sellers').get().c;
+  const orders = db.prepare('SELECT COUNT(*) as c FROM orders').get().c;
+  db.prepare(`
+    INSERT INTO storage_metadata (id, schema_version, last_export_at, buyers_count, sellers_count, orders_count)
+    VALUES (1, 1, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      last_export_at = excluded.last_export_at,
+      buyers_count = excluded.buyers_count,
+      sellers_count = excluded.sellers_count,
+      orders_count = excluded.orders_count
+  `).run(new Date().toISOString(), buyers, sellers, orders);
+  return result;
+}
